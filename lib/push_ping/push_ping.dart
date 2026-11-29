@@ -129,11 +129,6 @@ class PushPing {
   // that server's header too, since the client copies it along the redirect
   // (the entry itself is the owner's own redirect, not a third party)
   final _entries = <String, String>{};
-  // portnook's clock minus this device's, in seconds: the gate takes a header
-  // only a few minutes around its own time, and TV clocks can be off
-  int _skew = 0;
-  DateTime? _skewAt;
-  static const _skewKey = 'push_ping_clock_skew';
   static const _timeout = Duration(seconds: 6);
 
   final _records = <String, PushPingRecord>{};
@@ -155,7 +150,6 @@ class PushPing {
   Future<void> init() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      _skew = prefs.getInt(_skewKey) ?? 0;
       final raw = prefs.getString(_prefsKey);
       if (raw == null) return;
       final json = jsonDecode(raw);
@@ -181,32 +175,6 @@ class PushPing {
     if (uri == null || !uri.hasAuthority || !_records.containsKey(serverId)) return;
     _origins.removeWhere((_, id) => id == serverId);
     _origins[PushPingGate.originOf(uri)] = serverId;
-    final at = _skewAt;
-    if (at == null || DateTime.now().difference(at).inMinutes >= 30) {
-      _skewAt = DateTime.now();
-      unawaited(_syncClock(Uri.parse('${_base(address)}/_pn/hello')));
-    }
-  }
-
-  Future<void> _syncClock(Uri url) async {
-    try {
-      _noteClock(await _http.get(url).timeout(_timeout));
-    } catch (_) {}
-  }
-
-  /// Takes portnook's time from the `Date` of an answer under `/_pn/`.
-  void _noteClock(http.BaseResponse res) {
-    final date = res.headers['date'];
-    final path = res.request?.url.path ?? '';
-    if (date == null || !path.contains('/_pn/')) return;
-    try {
-      final skew = HttpDate.parse(date).difference(DateTime.now()).inSeconds;
-      _skewAt = DateTime.now();
-      if (skew == _skew) return;
-      _skew = skew;
-      if (skew.abs() > 60) debugPrint('PushPing: clock is ${-skew}s off portnook');
-      unawaited(SharedPreferences.getInstance().then((p) => p.setInt(_skewKey, skew)));
-    } catch (_) {}
   }
 
   String? _gateHeader(Uri uri) {
@@ -225,7 +193,7 @@ class PushPing {
     final key = id == null ? null : _gateKeys[id];
     final rec = id == null ? null : _records[id];
     if (key == null || rec == null) return null;
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000 + _skew;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     return PushPingGate.sign(rec.deviceId, key, now);
   }
 
@@ -250,7 +218,6 @@ class PushPing {
       for (var i = 0; i < 5 && res == null; i++) {
         final req = http.Request('GET', url)..followRedirects = false;
         final r = await http.Response.fromStream(await _http.send(req).timeout(_timeout));
-        _noteClock(r);
         final loc = r.headers['location'];
         if (const [301, 302, 303, 307, 308].contains(r.statusCode) && loc != null) {
           url = url.resolve(loc);
@@ -317,7 +284,6 @@ class PushPing {
     final res = await _http
         .post(Uri.parse(url), headers: {'Content-Type': 'application/json'}, body: jsonEncode(body))
         .timeout(_timeout);
-    _noteClock(res);
     if (res.statusCode != 200) {
       debugPrint('PushPing: $url answered ${res.statusCode}');
       return null;
@@ -329,7 +295,6 @@ class PushPing {
   Future<bool> _hasPushPing(String base) async {
     try {
       final res = await _http.get(Uri.parse('$base/_pn/hello')).timeout(_timeout);
-      _noteClock(res);
       if (res.statusCode != 200) return false;
       final json = jsonDecode(res.body);
       return json is Map && json['ok'] == true;
