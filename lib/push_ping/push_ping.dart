@@ -129,6 +129,7 @@ class PushPing {
   // that server's header too, since the client copies it along the redirect
   // (the entry itself is the owner's own redirect, not a third party)
   final _entries = <String, String>{};
+  static const _originsKey = 'push_ping_origins';
   static const _timeout = Duration(seconds: 6);
 
   final _records = <String, PushPingRecord>{};
@@ -162,6 +163,14 @@ class PushPing {
         final key = await _secure.read(key: '$_gatePrefix$id');
         if (key != null && key.length == 64) _gateKeys[id] = key;
       }
+      // where each server was last reached, so the gate header goes out from
+      // the first request after a start, before the saved servers are loaded
+      final origins = jsonDecode(prefs.getString(_originsKey) ?? '{}');
+      if (origins is Map) {
+        origins.forEach((o, id) {
+          if (_records.containsKey('$id')) _origins['$o'] = '$id';
+        });
+      }
     } catch (e) {
       debugPrint('PushPing: load failed: $e');
     }
@@ -173,8 +182,11 @@ class PushPing {
   void noteAddress(String serverId, String address) {
     final uri = Uri.tryParse(address);
     if (uri == null || !uri.hasAuthority || !_records.containsKey(serverId)) return;
+    final origin = PushPingGate.originOf(uri);
+    if (_origins[origin] == serverId) return;
     _origins.removeWhere((_, id) => id == serverId);
-    _origins[PushPingGate.originOf(uri)] = serverId;
+    _origins[origin] = serverId;
+    unawaited(_saveOrigins());
   }
 
   String? _gateHeader(Uri uri) {
@@ -268,6 +280,17 @@ class PushPing {
     noteAddress(serverId, address);
     debugPrint('PushPing: registration moved to the saved server');
     _changed.add(null);
+  }
+
+  Future<void> _saveOrigins() async {
+    try {
+      final keep = {
+        for (final e in _origins.entries)
+          if (!e.value.startsWith('pending:')) e.key: e.value,
+      };
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_originsKey, jsonEncode(keep));
+    } catch (_) {}
   }
 
   Future<void> _save() async {
@@ -444,6 +467,7 @@ class PushPing {
     _entries.removeWhere((_, id) => id == serverId);
     _gateKeys.remove(serverId);
     await _save();
+    await _saveOrigins();
     try {
       await _secure.delete(key: '$_seedPrefix$serverId');
       await _secure.delete(key: '$_gatePrefix$serverId');

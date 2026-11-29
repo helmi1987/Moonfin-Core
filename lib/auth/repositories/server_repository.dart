@@ -87,6 +87,7 @@ class ServerRepository {
       seenEndpoints[endpointKey] = normalizedServer.id;
       _servers.add(normalizedServer);
     }
+    entryRedirect?.notePushPingAddresses(); // push ping gate
   }
 
   Server? getServer(String serverId) {
