@@ -20,6 +20,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get_it/get_it.dart';
 
+import '../data/services/media_server_client_factory.dart';
 import '../entry_redirect/entry_redirect.dart';
 import '../ui/navigation/app_router.dart';
 import '../util/platform_detection.dart';
@@ -54,8 +55,23 @@ Future<void> registerPushPing(EntryRedirect redirect) async {
     ping.signIn = (base) async {
       final nav = appRouter.routerDelegate.navigatorKey.currentState;
       if (nav == null) return null;
+      final info = getIt.isRegistered<MediaServerClientFactory>()
+          ? getIt<MediaServerClientFactory>().deviceInfo
+          : null;
       return nav.push<Map<String, dynamic>>(
-        MaterialPageRoute(builder: (_) => PushPingSignInPage(base: base)),
+        MaterialPageRoute(
+          builder: (_) => PushPingSignInPage(
+            base: base,
+            device: info == null
+                ? null
+                : {
+                    'client': info.appName,
+                    'device': info.name,
+                    'device_id': info.id,
+                    'version': info.appVersion,
+                  },
+          ),
+        ),
       );
     };
   }

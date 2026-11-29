@@ -114,6 +114,37 @@ class AuthRepository {
     }
   }
 
+  /// Push ping (portnook fork): signs in with a token the app already got for
+  /// this device, on portnook's sign-in page before the server was added, so
+  /// the user is not asked a second time.
+  Future<LoginState> authenticateWithToken({
+    required MediaServerClient client,
+    required String serverId,
+    required String accessToken,
+  }) async {
+    await cancelRequiredSiloPasswordChange();
+    _stateController.add(const Authenticating());
+    try {
+      client.accessToken = accessToken;
+      final me = await client.usersApi.getCurrentUser();
+      return await _handleAuthResult(
+        result: {'AccessToken': accessToken, 'User': me.raw},
+        client: client,
+        serverId: serverId,
+        fallbackName: me.name ?? '',
+      );
+    } on DioException catch (e) {
+      client.accessToken = null;
+      return _handleDioError(e);
+    } catch (e) {
+      client.accessToken = null;
+      _logger.e('Token sign-in failed', error: e);
+      final state = ApiClientError(error: e.toString(), errorType: 'exception');
+      _stateController.add(state);
+      return state;
+    }
+  }
+
   Future<LoginState> _handleAuthResult({
     required Map<String, dynamic> result,
     required MediaServerClient client,

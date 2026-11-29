@@ -97,6 +97,13 @@ class PushPing {
   /// Set by the module; without it a gated server can't be added.
   Future<Map<String, dynamic>?> Function(String base)? signIn;
 
+  /// Sign-ins from portnook's page waiting for their server: the app signs in
+  /// with that token instead of asking again (memory only, used once).
+  final _handoff = <String, String>{};
+
+  /// The token portnook's page got for [serverId], once; null when none.
+  String? takeSignIn(String serverId) => _handoff.remove(serverId);
+
   /// Gate keys by server (secure storage), and which server an address is.
   final _gateKeys = <String, String>{};
   final _origins = <String, String>{};
@@ -196,6 +203,7 @@ class PushPing {
       final result = await ui(base);
       final token = result?['token'];
       if (token is! String || token.isEmpty) return;
+      _handoff[pendingId] = token;
       final rec = await _register(pendingId, base, token);
       if (rec != null) noteAddress(pendingId, base);
     } catch (e) {
@@ -209,6 +217,8 @@ class PushPing {
     final uri = Uri.tryParse(address);
     if (uri == null || !uri.hasAuthority) return;
     final pendingId = 'pending:${PushPingGate.originOf(uri)}';
+    final signIn = _handoff.remove(pendingId);
+    if (signIn != null) _handoff[serverId] = signIn;
     final rec = _records.remove(pendingId);
     if (rec == null || _records.containsKey(serverId)) return;
     _records[serverId] = rec;
@@ -304,7 +314,7 @@ class PushPing {
       deviceId: id,
       dropUrl: drop,
       signPub: pub,
-      seq: answer!['seq'] is int ? answer['seq'] as int : 0,
+      seq: answer['seq'] is int ? answer['seq'] as int : 0,
       pushToken: _pushToken,
       fcm: _fcmOf(answer),
     );

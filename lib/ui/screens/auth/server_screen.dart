@@ -18,6 +18,7 @@ import '../../../data/services/media_server_client_factory.dart';
 import '../../../data/services/pin_guard.dart';
 import '../../../data/services/server_pin_service.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../../push_ping/push_ping.dart';
 import '../../../util/platform_detection.dart';
 import '../../navigation/destinations.dart';
 import '../../widgets/login_scaffold.dart';
@@ -62,6 +63,10 @@ class _ServerScreenState extends State<ServerScreen> {
         if (mounted) context.go(Destinations.serverSelect);
         return;
       }
+
+      // Push ping: signed in on portnook's page just before the server was
+      // added, so straight on with that sign-in
+      if (await _signInFromPushPing(server)) return;
 
       final stored = _userRepo.getStoredServerUsers(server.id);
       final publicUsers = server.serverType == ServerType.plex
@@ -303,6 +308,26 @@ class _ServerScreenState extends State<ServerScreen> {
     if (mounted) {
       setState(() => _errorMessage = AppLocalizations.of(context).loginFailed);
     }
+  }
+
+  Future<bool> _signInFromPushPing(Server server) async {
+    if (!GetIt.instance.isRegistered<PushPing>()) return false;
+    final token = GetIt.instance<PushPing>().takeSignIn(server.id);
+    if (token == null) return false;
+    final client = _clientFactory.getClient(
+      serverId: server.id,
+      serverType: server.serverType,
+      baseUrl: server.address,
+    );
+    final result = await _authRepo.authenticateWithToken(
+      client: client,
+      serverId: server.id,
+      accessToken: token,
+    );
+    if (result is! Authenticated) return false;
+    if (!await _trySwitchSession(server.id, result.userId)) return false;
+    if (mounted) context.go(Destinations.home);
+    return true;
   }
 
   Future<bool> _trySwitchSession(String serverId, String userId) async {

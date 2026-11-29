@@ -11,10 +11,15 @@ import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 class PushPingSignInPage extends StatefulWidget {
-  const PushPingSignInPage({super.key, required this.base});
+  const PushPingSignInPage({super.key, required this.base, this.device});
 
   /// `https://host:port` of the server behind the gate.
   final String base;
+
+  /// The app's own device data (client, device, device_id, version): the
+  /// media server then issues the token to this app, which signs in with it
+  /// right away instead of asking a second time.
+  final Map<String, String>? device;
 
   @override
   State<PushPingSignInPage> createState() => _PushPingSignInPageState();
@@ -32,6 +37,8 @@ class _PushPingSignInPageState extends State<PushPingSignInPage> {
         'client': 'Moonfin',
         'device': 'Moonfin ${Platform.operatingSystem}',
         'version': '1',
+        ...?widget.device,
+        'bridge': 'PnBridge',
       },
     );
     _controller = WebViewController()
