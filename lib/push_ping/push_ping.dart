@@ -165,10 +165,17 @@ class PushPing {
       }
       // where each server was last reached, so the gate header goes out from
       // the first request after a start, before the saved servers are loaded
-      final origins = jsonDecode(prefs.getString(_originsKey) ?? '{}');
+      final kept = jsonDecode(prefs.getString(_originsKey) ?? '{}');
+      final origins = kept is Map ? kept['at'] ?? kept : null;
+      final entries = kept is Map ? kept['entries'] : null;
       if (origins is Map) {
         origins.forEach((o, id) {
-          if (_records.containsKey('$id')) _origins['$o'] = '$id';
+          if (id is String && _records.containsKey(id)) _origins['$o'] = id;
+        });
+      }
+      if (entries is Map) {
+        entries.forEach((o, id) {
+          if (id is String && _records.containsKey(id)) _entries['$o'] = id;
         });
       }
     } catch (e) {
@@ -267,6 +274,7 @@ class PushPing {
     final signIn = _handoff.remove(pendingId);
     if (signIn != null) _handoff[serverId] = signIn;
     _entries.updateAll((_, id) => id == pendingId ? serverId : id);
+    unawaited(_saveOrigins());
     final rec = _records.remove(pendingId);
     if (rec == null || _records.containsKey(serverId)) return;
     _records[serverId] = rec;
@@ -284,10 +292,11 @@ class PushPing {
 
   Future<void> _saveOrigins() async {
     try {
-      final keep = {
-        for (final e in _origins.entries)
+      Map<String, String> real(Map<String, String> m) => {
+        for (final e in m.entries)
           if (!e.value.startsWith('pending:')) e.key: e.value,
       };
+      final keep = {'at': real(_origins), 'entries': real(_entries)};
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_originsKey, jsonEncode(keep));
     } catch (_) {}
