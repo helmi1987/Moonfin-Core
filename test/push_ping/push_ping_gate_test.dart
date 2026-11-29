@@ -1,6 +1,7 @@
 // Push ping gate (portnook fork): the header must match portnook's check
 // (agent/app/pushgate.py, same values there).
 import 'package:flutter_test/flutter_test.dart';
+import 'package:moonfin/push_ping/push_ping.dart';
 import 'package:moonfin/push_ping/push_ping_gate.dart';
 
 void main() {
@@ -22,5 +23,19 @@ void main() {
     });
     expect(PushPingGate.headersFor('https://tv.example.ch:41001/Items'), isEmpty);
     expect(PushPingGate.headersFor('https://image.tmdb.org/x.jpg'), isEmpty);
+  });
+
+  test('only plain host names from portnook count as gated hosts', () {
+    expect(
+      PushPingRecord.hostsOf([
+        'Wish.Example.org',
+        'https://evil.example',
+        'evil',
+        '*.example.org',
+        42,
+      ]),
+      ['wish.example.org'],
+    );
+    expect(PushPingRecord.hostsOf(null), isEmpty);
   });
 }

@@ -31,7 +31,13 @@ class DropException implements Exception {
 
 /// The content of a drop.
 class DropContent {
-  DropContent({required this.url, required this.seq, required this.ts, required this.cert});
+  DropContent({
+    required this.url,
+    required this.seq,
+    required this.ts,
+    required this.cert,
+    this.gateHosts = const [],
+  });
 
   /// Where the server answers now, e.g. `https://jf.example.ch:51234`.
   final String url;
@@ -42,6 +48,9 @@ class DropContent {
 
   /// `sha256/<base64>` of a pinned certificate, empty for system trust.
   final String cert;
+
+  /// Further host names behind portnook's gate (see PushPingRecord).
+  final List<String> gateHosts;
 
   static DropContent fromJson(Map<String, dynamic> json) {
     final url = json['url'];
@@ -54,6 +63,10 @@ class DropContent {
       seq: seq,
       ts: json['ts'] is int ? json['ts'] as int : 0,
       cert: json['cert'] is String ? json['cert'] as String : '',
+      gateHosts: [
+        for (final h in (json['gate_hosts'] is List ? json['gate_hosts'] as List : const []))
+          if (h is String) h.toLowerCase(),
+      ],
     );
   }
 }

@@ -40,7 +40,8 @@ class PushPingRecord {
     this.seq = 0,
     this.pushToken = '',
     this.fcm,
-  });
+    List<String>? gateHosts,
+  }) : gateHosts = gateHosts ?? [];
 
   final String deviceId;
   String dropUrl;
@@ -54,6 +55,11 @@ class PushPingRecord {
   /// `project_id`, `sender_id`), when portnook has them.
   Map<String, String>? fcm;
 
+  /// Further host names behind the same gate (e.g. a request service): the
+  /// app's requests there carry this server's gate header too. From
+  /// portnook, signed (registration answer and file).
+  List<String> gateHosts;
+
   Map<String, dynamic> toJson() => {
     'device_id': deviceId,
     'drop_url': dropUrl,
@@ -61,6 +67,7 @@ class PushPingRecord {
     'seq': seq,
     'push_token': pushToken,
     if (fcm != null) 'fcm': fcm,
+    if (gateHosts.isNotEmpty) 'gate_hosts': gateHosts,
   };
 
   static PushPingRecord? fromJson(Object? j) {
@@ -75,7 +82,18 @@ class PushPingRecord {
       seq: j['seq'] is int ? j['seq'] as int : 0,
       pushToken: j['push_token'] is String ? j['push_token'] as String : '',
       fcm: fcm is Map ? fcm.map((k, v) => MapEntry('$k', '$v')) : null,
+      gateHosts: hostsOf(j['gate_hosts']),
     );
+  }
+
+  /// Host names from portnook (lower case, plain names only), at most 20.
+  static List<String> hostsOf(Object? raw) {
+    if (raw is! List) return [];
+    final name = RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$');
+    return [
+      for (final h in raw.take(20))
+        if (h is String && name.hasMatch(h.toLowerCase())) h.toLowerCase(),
+    ];
   }
 }
 
@@ -156,7 +174,17 @@ class PushPing {
   }
 
   String? _gateHeader(Uri uri) {
-    final id = _origins[PushPingGate.originOf(uri)];
+    var id = _origins[PushPingGate.originOf(uri)];
+    if (id == null && uri.scheme == 'https') {
+      // another host behind the same gate (only over https, never elsewhere)
+      final host = uri.host.toLowerCase();
+      for (final e in _records.entries) {
+        if (e.value.gateHosts.contains(host)) {
+          id = e.key;
+          break;
+        }
+      }
+    }
     final key = id == null ? null : _gateKeys[id];
     final rec = id == null ? null : _records[id];
     if (key == null || rec == null) return null;
@@ -317,6 +345,7 @@ class PushPing {
       seq: answer['seq'] is int ? answer['seq'] as int : 0,
       pushToken: _pushToken,
       fcm: _fcmOf(answer),
+      gateHosts: PushPingRecord.hostsOf(answer['gate_hosts']),
     );
     await _save();
     debugPrint('PushPing: registered as $id');
@@ -335,6 +364,9 @@ class PushPing {
     rec.pushToken = _pushToken;
     if (answer['drop_url'] is String && (answer['drop_url'] as String).isNotEmpty) {
       rec.dropUrl = answer['drop_url'] as String;
+    }
+    if (answer.containsKey('gate_hosts')) {
+      rec.gateHosts = PushPingRecord.hostsOf(answer['gate_hosts']);
     }
     final hadFcm = rec.fcm != null;
     rec.fcm = _fcmOf(answer) ?? rec.fcm;
@@ -378,8 +410,10 @@ class PushPing {
         DropCodec.fromHex(rec.signPub),
       );
       if (c.seq < rec.seq) return null;
-      if (c.seq != rec.seq) {
+      final hosts = PushPingRecord.hostsOf(c.gateHosts);
+      if (c.seq != rec.seq || hosts.join(',') != rec.gateHosts.join(',')) {
         rec.seq = c.seq;
+        rec.gateHosts = hosts;
         await _save();
       }
       final uri = Uri.tryParse(c.url);
