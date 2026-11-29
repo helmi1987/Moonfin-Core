@@ -52,7 +52,7 @@ Future<void> registerPushPing(EntryRedirect redirect) async {
   await ping.init();
   // portnook's gate: its sign-in page, on top of whatever is open
   if (!kIsWeb) {
-    ping.signIn = (base) async {
+    ping.signIn = (base, complete) async {
       final nav = appRouter.routerDelegate.navigatorKey.currentState;
       if (nav == null) return null;
       final info = getIt.isRegistered<MediaServerClientFactory>()
@@ -62,6 +62,7 @@ Future<void> registerPushPing(EntryRedirect redirect) async {
         MaterialPageRoute(
           builder: (_) => PushPingSignInPage(
             base: base,
+            complete: complete,
             device: info == null
                 ? null
                 : {
@@ -102,7 +103,9 @@ class _PushPingMessaging with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && ping.records.isNotEmpty) _refresh();
+    if (state == AppLifecycleState.resumed && ping.records.isNotEmpty) {
+      _refresh();
+    }
   }
 
   Future<void> start() async {
@@ -115,7 +118,10 @@ class _PushPingMessaging with WidgetsBindingObserver {
       port.listen((_) => _refresh());
     }
     if (_started || !PlatformDetection.isAndroid) return;
-    final fcm = ping.records.map((r) => r.fcm).whereType<Map<String, String>>().firstOrNull;
+    final fcm = ping.records
+        .map((r) => r.fcm)
+        .whereType<Map<String, String>>()
+        .firstOrNull;
     if (fcm == null) return;
     _started = true;
     try {

@@ -14,9 +14,8 @@ class GatedHttpClient implements HttpClient {
 
   Future<HttpClientRequest> _gated(Future<HttpClientRequest> opened) =>
       opened.then((request) {
-        PushPingGate.headersFor(request.uri.toString()).forEach(
-          request.headers.set,
-        );
+        PushPingGate.headersFor(request.uri.toString())
+            .forEach(request.headers.set);
         return request;
       });
 
@@ -115,8 +114,7 @@ class GatedHttpClient implements HttpClient {
       _gated(_inner.delete(host, port, path));
 
   @override
-  Future<HttpClientRequest> deleteUrl(Uri url) =>
-      _gated(_inner.deleteUrl(url));
+  Future<HttpClientRequest> deleteUrl(Uri url) => _gated(_inner.deleteUrl(url));
 
   @override
   Future<HttpClientRequest> patch(String host, int port, String path) =>

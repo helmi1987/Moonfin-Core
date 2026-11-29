@@ -89,7 +89,9 @@ class PushPingRecord {
   /// Host names from portnook (lower case, plain names only), at most 20.
   static List<String> hostsOf(Object? raw) {
     if (raw is! List) return [];
-    final name = RegExp(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$');
+    final name = RegExp(
+      r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$',
+    );
     return [
       for (final h in raw.take(20))
         if (h is String && name.hasMatch(h.toLowerCase())) h.toLowerCase(),
@@ -98,9 +100,12 @@ class PushPingRecord {
 }
 
 class PushPing {
-  PushPing({http.Client? client, FlutterSecureStorage? secure, this.platform = 'android'})
-    : _http = client ?? http.Client(),
-      _secure = secure ?? const FlutterSecureStorage();
+  PushPing({
+    http.Client? client,
+    FlutterSecureStorage? secure,
+    this.platform = 'android',
+  }) : _http = client ?? http.Client(),
+       _secure = secure ?? const FlutterSecureStorage();
 
   final http.Client _http;
   final FlutterSecureStorage _secure;
@@ -110,10 +115,16 @@ class PushPing {
   static const _seedPrefix = 'push_ping_seed_';
   static const _gatePrefix = 'push_ping_gate_';
 
-  /// Shows portnook's sign-in page at [base] (`<target>/_pn/`) and returns
-  /// its result (`token`, `user_id`, `server_id`, ...), or null when closed.
-  /// Set by the module; without it a gated server can't be added.
-  Future<Map<String, dynamic>?> Function(String base)? signIn;
+  /// Shows the sign-in for the gated server at [base] (portnook's API under
+  /// `<target>/_pn/`); a good sign-in goes to [complete], which sets this
+  /// device up and answers null, or what failed ([GateProblem]) for the page
+  /// to show. Returns the sign-in result, or null when closed. Set by the
+  /// module; without it a gated server can't be added.
+  Future<Map<String, dynamic>?> Function(
+    String base,
+    Future<GateProblem?> Function(Map<String, dynamic> result) complete,
+  )?
+  signIn;
 
   /// Sign-ins from portnook's page waiting for their server: the app signs in
   /// with that token instead of asking again (memory only, used once).
@@ -188,7 +199,9 @@ class PushPing {
   /// header.
   void noteAddress(String serverId, String address) {
     final uri = Uri.tryParse(address);
-    if (uri == null || !uri.hasAuthority || !_records.containsKey(serverId)) return;
+    if (uri == null || !uri.hasAuthority || !_records.containsKey(serverId)) {
+      return;
+    }
     final origin = PushPingGate.originOf(uri);
     if (_origins[origin] == serverId) return;
     _origins.removeWhere((_, id) => id == serverId);
@@ -236,9 +249,12 @@ class PushPing {
       http.Response? res;
       for (var i = 0; i < 5 && res == null; i++) {
         final req = http.Request('GET', url)..followRedirects = false;
-        final r = await http.Response.fromStream(await _http.send(req).timeout(_timeout));
+        final r = await http.Response.fromStream(
+          await _http.send(req).timeout(_timeout),
+        );
         final loc = r.headers['location'];
-        if (const [301, 302, 303, 307, 308].contains(r.statusCode) && loc != null) {
+        if (const [301, 302, 303, 307, 308].contains(r.statusCode) &&
+            loc != null) {
           url = url.resolve(loc);
         } else {
           res = r;
@@ -262,14 +278,56 @@ class PushPing {
         if (check.statusCode != 401 && check.statusCode != 403) return;
         debugPrint('PushPing: gate key refused, signing in again');
       }
-      final result = await ui(base);
-      final token = result?['token'];
-      if (token is! String || token.isEmpty) return;
-      _handoff[pendingId] = token;
-      final rec = await _register(pendingId, base, token);
-      if (rec != null) noteAddress(pendingId, base);
+      await ui(
+        base,
+        (result) => _setUp(
+          result,
+          pendingId,
+          base,
+          entry == origin ? null : _base(address),
+        ),
+      );
     } catch (e) {
       debugPrint('PushPing: gate sign-in failed: $e');
+    }
+  }
+
+  /// After a good sign-in on the gate page: register this device, then check
+  /// that the gate lets it through, at the server and through the entry
+  /// address it was added by ([entry]), the way adding the server goes.
+  Future<GateProblem?> _setUp(
+    Map<String, dynamic> result,
+    String pendingId,
+    String base,
+    String? entry,
+  ) async {
+    final token = result['token'];
+    if (token is! String || token.isEmpty) {
+      return const GateProblem(GateStep.signIn, 0);
+    }
+    try {
+      final rec = await _register(pendingId, base, token);
+      if (rec == null || _gateKeys[pendingId] == null) {
+        return const GateProblem(GateStep.register, 0);
+      }
+      noteAddress(pendingId, base);
+      _handoff[pendingId] = token;
+      for (final (step, url) in [
+        (GateStep.server, '$base/System/Info/Public'),
+        if (entry != null) (GateStep.entry, '$entry/System/Info/Public'),
+      ]) {
+        final res = await _http
+            .get(Uri.parse(url), headers: PushPingGate.headersFor(url))
+            .timeout(_timeout);
+        if (res.statusCode != 200) {
+          debugPrint('PushPing: gate check $url answered ${res.statusCode}');
+          return GateProblem(step, res.statusCode);
+        }
+      }
+      return null;
+    } catch (e) {
+      debugPrint('PushPing: setting up failed: $e');
+      return const GateProblem(GateStep.register, 0);
     }
   }
 
@@ -285,23 +343,31 @@ class PushPing {
     unawaited(_saveOrigins());
     final rec = _records.remove(pendingId);
     if (rec == null) return;
-    // a new sign-in on portnook's page replaces what an earlier one left for
-    // this server (that device may be gone from portnook, its key refused)
+    // a new sign-in on the gate page replaces what an earlier one left for
+    // this server (that device may be gone from portnook, its key refused).
+    // Everything in memory moves at once, so no request in between goes out
+    // without the header.
     _records[serverId] = rec;
-    final seed = await _secure.read(key: '$_seedPrefix$pendingId');
-    if (seed != null) await _secure.write(key: '$_seedPrefix$serverId', value: seed);
-    await _secure.delete(key: '$_seedPrefix$pendingId');
     final key = _gateKeys.remove(pendingId);
-    await _secure.delete(key: '$_gatePrefix$pendingId');
     if (key != null) {
-      await _saveGateKey(serverId, key);
+      _gateKeys[serverId] = key;
     } else {
       _gateKeys.remove(serverId);
+    }
+    _origins.removeWhere((_, id) => id == serverId || id == pendingId);
+    noteAddress(serverId, address);
+    final seed = await _secure.read(key: '$_seedPrefix$pendingId');
+    if (seed != null) {
+      await _secure.write(key: '$_seedPrefix$serverId', value: seed);
+    }
+    await _secure.delete(key: '$_seedPrefix$pendingId');
+    await _secure.delete(key: '$_gatePrefix$pendingId');
+    if (key != null) {
+      await _secure.write(key: '$_gatePrefix$serverId', value: key);
+    } else {
       await _secure.delete(key: '$_gatePrefix$serverId');
     }
     await _save();
-    _origins.removeWhere((_, id) => id == serverId || id == pendingId);
-    noteAddress(serverId, address);
     debugPrint('PushPing: registration moved to the saved server');
     _changed.add(null);
   }
@@ -326,11 +392,19 @@ class PushPing {
     );
   }
 
-  static String _base(String url) => url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+  static String _base(String url) =>
+      url.endsWith('/') ? url.substring(0, url.length - 1) : url;
 
-  Future<Map<String, dynamic>?> _post(String url, Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>?> _post(
+    String url,
+    Map<String, dynamic> body,
+  ) async {
     final res = await _http
-        .post(Uri.parse(url), headers: {'Content-Type': 'application/json'}, body: jsonEncode(body))
+        .post(
+          Uri.parse(url),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
         .timeout(_timeout);
     if (res.statusCode != 200) {
       debugPrint('PushPing: $url answered ${res.statusCode}');
@@ -342,7 +416,9 @@ class PushPing {
 
   Future<bool> _hasPushPing(String base) async {
     try {
-      final res = await _http.get(Uri.parse('$base/_pn/hello')).timeout(_timeout);
+      final res = await _http
+          .get(Uri.parse('$base/_pn/hello'))
+          .timeout(_timeout);
       if (res.statusCode != 200) return false;
       final json = jsonDecode(res.body);
       return json is Map && json['ok'] == true;
@@ -355,7 +431,14 @@ class PushPing {
     final f = answer['fcm'];
     if (f is! Map) return null;
     final m = f.map((k, v) => MapEntry('$k', '$v'));
-    return ['api_key', 'app_id', 'project_id', 'sender_id'].every((k) => (m[k] ?? '').isNotEmpty) ? m : null;
+    return [
+          'api_key',
+          'app_id',
+          'project_id',
+          'sender_id',
+        ].every((k) => (m[k] ?? '').isNotEmpty)
+        ? m
+        : null;
   }
 
   /// After a sign-in to [serverId] at [baseUrl] with [token]: register this
@@ -375,13 +458,19 @@ class PushPing {
         return;
       }
       if (!await _hasPushPing(base)) return;
-      if (await _register(serverId, base, token) != null) noteAddress(serverId, base);
+      if (await _register(serverId, base, token) != null) {
+        noteAddress(serverId, base);
+      }
     } catch (e) {
       debugPrint('PushPing: sign-in hook failed: $e');
     }
   }
 
-  Future<PushPingRecord?> _register(String serverId, String base, String token) async {
+  Future<PushPingRecord?> _register(
+    String serverId,
+    String base,
+    String token,
+  ) async {
     final seed = await DropCodec.newDeviceKey();
     final answer = await _post('$base/_pn/register', {
       'token': token,
@@ -390,9 +479,19 @@ class PushPing {
       'platform': platform,
       'name': 'Moonfin ${Platform.operatingSystem}',
     });
-    final id = answer?['device_id'], drop = answer?['drop_url'], pub = answer?['sign_pub'];
-    if (id is! String || drop is! String || pub is! String || pub.length != 64) return null;
-    await _secure.write(key: '$_seedPrefix$serverId', value: DropCodec.toHex(seed));
+    final id = answer?['device_id'],
+        drop = answer?['drop_url'],
+        pub = answer?['sign_pub'];
+    if (id is! String ||
+        drop is! String ||
+        pub is! String ||
+        pub.length != 64) {
+      return null;
+    }
+    await _secure.write(
+      key: '$_seedPrefix$serverId',
+      value: DropCodec.toHex(seed),
+    );
     await _saveGateKey(serverId, answer!['gate_key']);
     _records[serverId] = PushPingRecord(
       deviceId: id,
@@ -409,7 +508,12 @@ class PushPing {
     return _records[serverId];
   }
 
-  Future<void> _update(String serverId, PushPingRecord rec, String base, String token) async {
+  Future<void> _update(
+    String serverId,
+    PushPingRecord rec,
+    String base,
+    String token,
+  ) async {
     final answer = await _post('$base/_pn/device', {
       'token': token,
       'device_id': rec.deviceId,
@@ -418,7 +522,8 @@ class PushPing {
     if (answer == null) return;
     await _saveGateKey(serverId, answer['gate_key']);
     rec.pushToken = _pushToken;
-    if (answer['drop_url'] is String && (answer['drop_url'] as String).isNotEmpty) {
+    if (answer['drop_url'] is String &&
+        (answer['drop_url'] as String).isNotEmpty) {
       rec.dropUrl = answer['drop_url'] as String;
     }
     if (answer.containsKey('gate_hosts')) {
@@ -498,4 +603,15 @@ class PushPing {
       await _secure.delete(key: '$_gatePrefix$serverId');
     } catch (_) {}
   }
+}
+
+/// Where setting up a device behind portnook's gate failed.
+enum GateStep { signIn, register, server, entry }
+
+class GateProblem {
+  const GateProblem(this.step, this.status);
+  final GateStep step;
+
+  /// The HTTP status of the failed check (0: none).
+  final int status;
 }

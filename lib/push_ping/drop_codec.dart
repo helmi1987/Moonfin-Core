@@ -64,7 +64,10 @@ class DropContent {
       ts: json['ts'] is int ? json['ts'] as int : 0,
       cert: json['cert'] is String ? json['cert'] as String : '',
       gateHosts: [
-        for (final h in (json['gate_hosts'] is List ? json['gate_hosts'] as List : const []))
+        for (final h
+            in (json['gate_hosts'] is List
+                ? json['gate_hosts'] as List
+                : const []))
           if (h is String) h.toLowerCase(),
       ],
     );
@@ -177,8 +180,15 @@ class DropCodec {
       remotePublicKey: SimplePublicKey(ephPub, type: KeyPairType.x25519),
     )).extractBytes();
     if (shared.every((b) => b == 0)) throw DropException('key agreement');
-    final okm = await hkdf(shared, nonce, [..._info, ...ephPub, ...devicePub], 64);
-    final tag = await _mac(okm.sublist(32), body.sublist(0, body.length - _tagLen));
+    final okm = await hkdf(shared, nonce, [
+      ..._info,
+      ...ephPub,
+      ...devicePub,
+    ], 64);
+    final tag = await _mac(
+      okm.sublist(32),
+      body.sublist(0, body.length - _tagLen),
+    );
     if (!_same(tag, body.sublist(body.length - _tagLen))) {
       throw DropException('bad tag');
     }
@@ -201,7 +211,9 @@ class DropCodec {
     } catch (_) {
       throw DropException('content not JSON');
     }
-    if (json is! Map<String, dynamic>) throw DropException('content not an object');
+    if (json is! Map<String, dynamic>) {
+      throw DropException('content not an object');
+    }
     return DropContent.fromJson(json);
   }
 
