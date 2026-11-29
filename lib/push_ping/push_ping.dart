@@ -252,8 +252,16 @@ class PushPing {
       final pendingId = 'pending:$origin';
       final known = _origins[origin];
       if (entry != origin) _entries[entry] = known ?? pendingId;
-      if (known != null && _gateKeys[known] != null) return;
       final base = origin.replaceFirst(RegExp(r':443$'), '');
+      if (known != null && _gateKeys[known] != null) {
+        // set up already, unless portnook no longer knows this device
+        final probe = '$base/System/Info/Public';
+        final check = await _http
+            .get(Uri.parse(probe), headers: PushPingGate.headersFor(probe))
+            .timeout(_timeout);
+        if (check.statusCode != 401 && check.statusCode != 403) return;
+        debugPrint('PushPing: gate key refused, signing in again');
+      }
       final result = await ui(base);
       final token = result?['token'];
       if (token is! String || token.isEmpty) return;
@@ -276,15 +284,23 @@ class PushPing {
     _entries.updateAll((_, id) => id == pendingId ? serverId : id);
     unawaited(_saveOrigins());
     final rec = _records.remove(pendingId);
-    if (rec == null || _records.containsKey(serverId)) return;
+    if (rec == null) return;
+    // a new sign-in on portnook's page replaces what an earlier one left for
+    // this server (that device may be gone from portnook, its key refused)
     _records[serverId] = rec;
     final seed = await _secure.read(key: '$_seedPrefix$pendingId');
     if (seed != null) await _secure.write(key: '$_seedPrefix$serverId', value: seed);
     await _secure.delete(key: '$_seedPrefix$pendingId');
     final key = _gateKeys.remove(pendingId);
     await _secure.delete(key: '$_gatePrefix$pendingId');
-    if (key != null) await _saveGateKey(serverId, key);
+    if (key != null) {
+      await _saveGateKey(serverId, key);
+    } else {
+      _gateKeys.remove(serverId);
+      await _secure.delete(key: '$_gatePrefix$serverId');
+    }
     await _save();
+    _origins.removeWhere((_, id) => id == serverId || id == pendingId);
     noteAddress(serverId, address);
     debugPrint('PushPing: registration moved to the saved server');
     _changed.add(null);

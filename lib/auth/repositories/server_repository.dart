@@ -317,6 +317,7 @@ class ServerRepository {
     _servers.removeWhere((s) => s.id == serverId);
     _clientFactory.removeClient(serverId);
     await _storeRemove(serverId);
+    await entryRedirect?.pushPing?.forget(serverId); // push ping
     final certStore = _certStore;
     if (removed == null || certStore == null) return;
     final host = Uri.tryParse(removed.address)?.host ?? '';
