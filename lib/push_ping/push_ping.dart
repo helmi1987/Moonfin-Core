@@ -125,6 +125,10 @@ class PushPing {
   /// Gate keys by server (secure storage), and which server an address is.
   final _gateKeys = <String, String>{};
   final _origins = <String, String>{};
+  // entry addresses that redirected to a gated server: a request there carries
+  // that server's header too, since the client copies it along the redirect
+  // (the entry itself is the owner's own redirect, not a third party)
+  final _entries = <String, String>{};
   static const _timeout = Duration(seconds: 6);
 
   final _records = <String, PushPingRecord>{};
@@ -174,7 +178,8 @@ class PushPing {
   }
 
   String? _gateHeader(Uri uri) {
-    var id = _origins[PushPingGate.originOf(uri)];
+    final origin = PushPingGate.originOf(uri);
+    var id = _origins[origin] ?? _entries[origin];
     if (id == null && uri.scheme == 'https') {
       // another host behind the same gate (only over https, never elsewhere)
       final host = uri.host.toLowerCase();
@@ -224,10 +229,12 @@ class PushPing {
       final json = jsonDecode(res.body);
       if (json is! Map || json['ok'] != true || json['gate'] != true) return;
       final origin = PushPingGate.originOf(url);
+      final entry = PushPingGate.originOf(Uri.parse(_base(address)));
+      final pendingId = 'pending:$origin';
       final known = _origins[origin];
+      if (entry != origin) _entries[entry] = known ?? pendingId;
       if (known != null && _gateKeys[known] != null) return;
       final base = origin.replaceFirst(RegExp(r':443$'), '');
-      final pendingId = 'pending:$origin';
       final result = await ui(base);
       final token = result?['token'];
       if (token is! String || token.isEmpty) return;
@@ -247,6 +254,7 @@ class PushPing {
     final pendingId = 'pending:${PushPingGate.originOf(uri)}';
     final signIn = _handoff.remove(pendingId);
     if (signIn != null) _handoff[serverId] = signIn;
+    _entries.updateAll((_, id) => id == pendingId ? serverId : id);
     final rec = _records.remove(pendingId);
     if (rec == null || _records.containsKey(serverId)) return;
     _records[serverId] = rec;
@@ -433,6 +441,7 @@ class PushPing {
     _sessions.remove(serverId);
     if (_records.remove(serverId) == null) return;
     _origins.removeWhere((_, id) => id == serverId);
+    _entries.removeWhere((_, id) => id == serverId);
     _gateKeys.remove(serverId);
     await _save();
     try {
